@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from common import GuildModal, ResponsiveView, read_json, write_json, StudioEmbed
+from common import GuildModal, ResponsiveView, current_guild_id, get_guild_banner, read_json, write_json, StudioEmbed
 
 
 CONFIG_FILE = 'data/suggestions_config.json'
@@ -49,7 +49,7 @@ def render_panel():
         color=0x26B99A,
     )
     embed.set_footer(text='Elyxium Studio · Ideas, comunidad y creatividad')
-    embed.set_image(url=PANEL_BANNER)
+    embed.set_image(url=get_guild_banner(None, 'sugerencias', PANEL_BANNER))
     return embed
 
 
@@ -157,25 +157,29 @@ class SuggestionService:
         return self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
 
     async def move_panel(self, guild_id):
-        config = self.config[str(guild_id)]
-        if not config.get('enabled'):
-            return
-        channel = await self.channel(config['public_channel_id'])
-        old_id = config.get('panel_message_id')
-        old_channel = config.get('panel_channel_id', config['public_channel_id'])
-        # Publish before removing the old panel so a failed send leaves a usable button.
-        view = PanelView(self, guild_id)
-        message = await channel.send(embed=render_panel(), view=view,
-                                     allowed_mentions=discord.AllowedMentions.none())
-        previous_view = self.panel_views.get(guild_id)
-        if previous_view:
-            previous_view.stop()
-        self.panel_views[guild_id] = view
-        config['panel_message_id'], config['panel_channel_id'] = message.id, channel.id
-        if old_id:
-            config.setdefault('obsolete_panels', []).append({'channel_id': old_channel, 'message_id': old_id})
-        write_json(CONFIG_FILE, self.config)
-        await self.clean_old_panels(config)
+        token = current_guild_id.set(guild_id)
+        try:
+            config = self.config[str(guild_id)]
+            if not config.get('enabled'):
+                return
+            channel = await self.channel(config['public_channel_id'])
+            old_id = config.get('panel_message_id')
+            old_channel = config.get('panel_channel_id', config['public_channel_id'])
+            # Publish before removing the old panel so a failed send leaves a usable button.
+            view = PanelView(self, guild_id)
+            message = await channel.send(embed=render_panel(), view=view,
+                                         allowed_mentions=discord.AllowedMentions.none())
+            previous_view = self.panel_views.get(guild_id)
+            if previous_view:
+                previous_view.stop()
+            self.panel_views[guild_id] = view
+            config['panel_message_id'], config['panel_channel_id'] = message.id, channel.id
+            if old_id:
+                config.setdefault('obsolete_panels', []).append({'channel_id': old_channel, 'message_id': old_id})
+            write_json(CONFIG_FILE, self.config)
+            await self.clean_old_panels(config)
+        finally:
+            current_guild_id.reset(token)
 
     async def clean_old_panels(self, config):
         remaining = []

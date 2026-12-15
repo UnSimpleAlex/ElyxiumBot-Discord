@@ -1,13 +1,19 @@
-"""Guild-to-guild migration helpers (emojis, embeds with ID remapping & branding, ticket settings)."""
+"""Guild-to-guild migration helpers (emojis, embeds, interactive panels, ticket settings, banners)."""
 import asyncio
+import io
 import re
 from typing import Optional
 
 import discord
 from discord import app_commands
 
+import bot_profile
+import creators
+import suggestions
 import ticket
-from common import SERVER_EMOJIS, StudioEmbed
+import verificacion
+import whitelist
+from common import SERVER_EMOJIS, StudioEmbed, current_guild_id, set_guild_banner, write_json
 
 
 ROLE_MENTION_RE = re.compile(r"<@&(\d+)>")
@@ -150,6 +156,36 @@ def _is_admin_in_guild(guild, user_id: int) -> bool:
         return True
     member = guild.get_member(user_id)
     return bool(member and member.guild_permissions.administrator)
+
+
+def _extract_component_custom_ids(message) -> list:
+    ids = []
+    for row in getattr(message, "components", []) or []:
+        for child in getattr(row, "children", []) or []:
+            cid = getattr(child, "custom_id", None)
+            if cid:
+                ids.append(cid)
+    return ids
+
+
+MIME_TO_EXT = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/gif": "gif",
+    "image/webp": "webp",
+}
+
+
+def build_updated_banner_embeds(embeds: list, attachment_filename: str, guild_id: int) -> list:
+    """Clone existing message embeds and replace the main embed's image with the uploaded attachment."""
+    updated = []
+    target_index = len(embeds) - 1
+    for idx, src in enumerate(embeds):
+        cloned = discord.Embed.from_dict(src.to_dict())
+        if idx == target_index:
+            cloned.set_image(url=f"attachment://{attachment_filename}")
+        updated.append(cloned)
+    return updated
 
 
 def setup(bot):
@@ -427,5 +463,350 @@ def setup(bot):
             color=0x2ECC71,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @group.command(
+        name="paneles",
+        description="Migra automáticamente los paneles interactivos (tickets, verificación, sugerencias, whitelist y creadores)",
+    )
+    @app_commands.describe(servidor_origen_id="ID del servidor antiguo (origen)")
+    async def migrar_paneles(interaction: discord.Interaction, servidor_origen_id: str):
+        try:
+            source_guild = _validate_source_guild(interaction, servidor_origen_id)
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+
+        dest_guild = interaction.guild
+        await interaction.response.defer(ephemeral=True)
+
+        id_maps = build_id_maps(source_guild, dest_guild)
+        pairs = match_text_channels(source_guild, dest_guild)
+        results = []
+
+        # Detect where interactive ticket & verification panels live in source_guild
+        ticket_dest_channel = None
+        verify_dest_channel = None
+        detected_verify_custom_id = None
+
+        for src_ch, dst_ch in pairs:
+            if ticket_dest_channel and verify_dest_channel:
+                break
+            try:
+                async for msg in src_ch.history(limit=30):
+                    if not msg.author.bot or not msg.components:
+                        continue
+                    cids = _extract_component_custom_ids(msg)
+                    if not ticket_dest_channel and "ticket_category_select" in cids:
+                        ticket_dest_channel = dst_ch
+                    if not verify_dest_channel:
+                        for cid in cids:
+                            if cid.startswith("verify_button_"):
+                                verify_dest_channel = dst_ch
+                                detected_verify_custom_id = cid
+                                break
+            except discord.Forbidden:
+                continue
+
+        token = current_guild_id.set(dest_guild.id)
+        try:
+            # 1. Tickets (settings + live panel)
+            src_ticket_cfg = ticket.get_guild_ticket_settings(source_guild.id)
+            new_cat = id_maps["channels"].get(src_ticket_cfg["ticket_category_id"]) if src_ticket_cfg["ticket_category_id"] else None
+            new_sup = id_maps["roles"].get(src_ticket_cfg["support_role_id"]) if src_ticket_cfg["support_role_id"] else None
+            new_tr = id_maps["channels"].get(src_ticket_cfg["transcript_channel_id"]) if src_ticket_cfg["transcript_channel_id"] else None
+            if new_cat or new_sup or new_tr:
+                ticket.set_guild_ticket_settings(
+                    dest_guild.id,
+                    ticket_category_id=new_cat,
+                    support_role_id=new_sup,
+                    transcript_channel_id=new_tr,
+                )
+
+            if ticket_dest_channel and ticket.ticket_configs:
+                config_id = "ticket_1" if "ticket_1" in ticket.ticket_configs else next(iter(ticket.ticket_configs))
+                builder = ticket.ticket_configs[config_id]
+                t_embed = builder.to_embed()
+                t_view = ticket.TicketView(config_id)
+                try:
+                    await ticket_dest_channel.send(embed=t_embed, view=t_view)
+                    results.append(f"• **Tickets:** ✅ Panel publicado en {ticket_dest_channel.mention}")
+                except discord.HTTPException as exc:
+                    results.append(f"• **Tickets:** ❌ Error al publicar ({exc})")
+            else:
+                results.append("• **Tickets:** ⚠️ No se detectó canal coincidente con panel de tickets (usa `/ticket_enviar`)")
+
+            # 2. Verificación (role remap + dedicated guild verification_id + live panel)
+            ver_custom_id = detected_verify_custom_id
+            if not ver_custom_id:
+                for cid, cfg in verificacion.verification_roles.items():
+                    if isinstance(cfg, dict) and cfg.get("role_id") in id_maps["roles"]:
+                        ver_custom_id = cid
+                        break
+            if ver_custom_id and ver_custom_id in verificacion.verification_roles:
+                src_vcfg = verificacion.verification_roles[ver_custom_id]
+                src_role_id = src_vcfg.get("role_id") if isinstance(src_vcfg, dict) else int(src_vcfg)
+                use_captcha = src_vcfg.get("use_captcha", True) if isinstance(src_vcfg, dict) else True
+                dest_role_id = id_maps["roles"].get(int(src_role_id))
+                if not verify_dest_channel and isinstance(src_vcfg, dict) and src_vcfg.get("channel_id"):
+                    mapped_ch_id = id_maps["channels"].get(int(src_vcfg["channel_id"]))
+                    if mapped_ch_id:
+                        verify_dest_channel = dest_guild.get_channel(mapped_ch_id)
+
+                src_ver_id = ver_custom_id.replace("verify_button_", "", 1)
+                if dest_role_id and verify_dest_channel:
+                    dest_ver_id = f"verification_{dest_guild.id}"
+                    dest_custom_id = f"verify_button_{dest_ver_id}"
+                    template = (
+                        verificacion.verification_embeds.get(src_ver_id)
+                        or next(iter(verificacion.verification_embeds.values()), None)
+                    )
+                    if template:
+                        verificacion.verification_embeds[dest_ver_id] = dict(template)
+                        verificacion.save_verification_embeds()
+                    btn_emoji = verificacion.get_verification_button_emoji(src_ver_id)
+                    verificacion.verification_buttons[dest_ver_id] = {"emoji": btn_emoji}
+                    verificacion.save_verification_buttons()
+                    verificacion.verification_roles[dest_custom_id] = {
+                        "role_id": int(dest_role_id),
+                        "use_captcha": bool(use_captcha),
+                        "channel_id": verify_dest_channel.id,
+                    }
+                    verificacion.save_verification_roles()
+
+                    v_builder = verificacion.EmbedBuilder().from_dict(verificacion.verification_embeds.get(dest_ver_id, {}))
+                    v_embed = v_builder.to_embed()
+                    v_view = verificacion.VerificationView(int(dest_role_id), dest_custom_id, bool(use_captcha), btn_emoji)
+                    bot.add_view(v_view)
+                    try:
+                        sent = await verify_dest_channel.send(embed=v_embed, view=v_view)
+                        verificacion.verification_roles[dest_custom_id]["message_id"] = sent.id
+                        verificacion.save_verification_roles()
+                        results.append(
+                            f"• **Verificación:** ✅ Panel publicado en {verify_dest_channel.mention} (rol <@&{dest_role_id}>)"
+                        )
+                    except discord.HTTPException as exc:
+                        results.append(f"• **Verificación:** ❌ Error al publicar ({exc})")
+                else:
+                    results.append(
+                        "• **Verificación:** ⚠️ Faltó coincidencia de rol o canal por nombre (usa `/verificacion_setup`)"
+                    )
+            else:
+                results.append("• **Verificación:** ⚠️ No se encontró configuración origen (usa `/verificacion_setup`)")
+
+            # 3. Sugerencias
+            sug_service = getattr(bot, "suggestions", None)
+            src_sug = sug_service.config.get(str(source_guild.id)) if sug_service else None
+            if sug_service and src_sug and src_sug.get("enabled"):
+                pub_ch = id_maps["channels"].get(src_sug.get("public_channel_id"))
+                stf_ch = id_maps["channels"].get(src_sug.get("staff_channel_id"))
+                rev_role = id_maps["roles"].get(src_sug.get("review_role_id"))
+                cmd_role = id_maps["roles"].get(src_sug.get("command_role_id")) if src_sug.get("command_role_id") else None
+                if pub_ch and stf_ch and rev_role:
+                    new_sug = {
+                        "enabled": True,
+                        "public_channel_id": pub_ch,
+                        "staff_channel_id": stf_ch,
+                        "review_role_id": rev_role,
+                    }
+                    if cmd_role:
+                        new_sug["command_role_id"] = cmd_role
+                    async with sug_service.lock:
+                        sug_service.config[str(dest_guild.id)] = new_sug
+                        write_json(suggestions.CONFIG_FILE, sug_service.config)
+                        await sug_service.move_panel(dest_guild.id)
+                    results.append(f"• **Sugerencias:** ✅ Panel publicado en <#{pub_ch}> (staff: <#{stf_ch}>)")
+                else:
+                    results.append("• **Sugerencias:** ⚠️ No coincidieron canal público/staff o rol de revisión")
+            else:
+                results.append("• **Sugerencias:** ℹ️ No estaba activo en el servidor origen")
+
+            # 4. Whitelist
+            wl_service = getattr(bot, "whitelist", None)
+            src_wl = wl_service.config.get(str(source_guild.id)) if wl_service else None
+            if wl_service and src_wl and src_wl.get("enabled"):
+                wl_ch = id_maps["channels"].get(src_wl.get("channel_id"))
+                if wl_ch:
+                    async with wl_service.lock:
+                        wl_service.config[str(dest_guild.id)] = {
+                            "enabled": True,
+                            "channel_id": wl_ch,
+                            "page": 0,
+                        }
+                        write_json(whitelist.CONFIG_FILE, wl_service.config)
+                        await wl_service.sync(dest_guild.id)
+                    results.append(f"• **Whitelist:** ✅ Panel publicado en <#{wl_ch}>")
+                else:
+                    results.append("• **Whitelist:** ⚠️ No coincidió el canal de whitelist por nombre")
+            else:
+                results.append("• **Whitelist:** ℹ️ No estaba activo en el servidor origen")
+
+            # 5. Creadores
+            cr_service = getattr(bot, "creators", None)
+            src_cr = cr_service.config.get(str(source_guild.id)) if cr_service else None
+            if cr_service and src_cr and src_cr.get("enabled"):
+                cr_ch = id_maps["channels"].get(src_cr.get("channel_id"))
+                cr_roles = [id_maps["roles"][rid] for rid in src_cr.get("role_ids", []) if rid in id_maps["roles"]]
+                if cr_ch and cr_roles:
+                    async with cr_service.lock:
+                        cr_service.config[str(dest_guild.id)] = {
+                            "enabled": True,
+                            "channel_id": cr_ch,
+                            "role_ids": cr_roles,
+                            "cooldown": src_cr.get("cooldown", 300),
+                        }
+                        write_json(creators.CONFIG_FILE, cr_service.config)
+                        await cr_service.ensure_panel(dest_guild.id)
+                    results.append(f"• **Creadores:** ✅ Panel publicado en <#{cr_ch}>")
+                else:
+                    results.append("• **Creadores:** ⚠️ No coincidió el canal o roles de creadores")
+            else:
+                results.append("• **Creadores:** ℹ️ No estaba activo en el servidor origen")
+        finally:
+            current_guild_id.reset(token)
+
+        embed = StudioEmbed(
+            guild_id=dest_guild.id,
+            title=f"{SERVER_EMOJIS['check']} Migración de Paneles Interactivos",
+            description=(
+                f"Origen: **{source_guild.name}** → Destino: **{dest_guild.name}**\n\n"
+                + "\n".join(results)
+            ),
+            color=0x2ECC71,
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @bot.tree.command(
+        name="actualizar_banner",
+        description="Sube una imagen y actualiza automáticamente el banner de un embed publicado sin borrar botones",
+    )
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.guild_only()
+    @app_commands.describe(
+        canal="Canal donde está publicado el embed del bot",
+        imagen="Nueva imagen/banner para subir (PNG, JPG, GIF o WEBP, máx. 8 MB)",
+        mensaje_id="Opcional: ID del mensaje del embed (si se omite, actualiza el último embed del bot en ese canal)",
+        panel="Opcional: guardar también este banner como predeterminado para ese panel en este servidor",
+    )
+    @app_commands.choices(
+        panel=[
+            app_commands.Choice(name="Tickets", value="tickets"),
+            app_commands.Choice(name="Verificación", value="verificacion"),
+            app_commands.Choice(name="Sugerencias", value="sugerencias"),
+            app_commands.Choice(name="Whitelist", value="whitelist"),
+            app_commands.Choice(name="Creadores", value="creadores"),
+            app_commands.Choice(name="Minecraft IP", value="ip"),
+            app_commands.Choice(name="Reglas", value="reglas"),
+            app_commands.Choice(name="FAQ", value="faq"),
+        ]
+    )
+    async def actualizar_banner(
+        interaction: discord.Interaction,
+        canal: discord.TextChannel,
+        imagen: discord.Attachment,
+        mensaje_id: Optional[str] = None,
+        panel: Optional[app_commands.Choice[str]] = None,
+    ):
+        if not (
+            interaction.guild is not None
+            and isinstance(interaction.user, discord.Member)
+            and interaction.user.guild_permissions.administrator
+        ):
+            await interaction.response.send_message(
+                "❌ Solo administradores pueden actualizar banners.",
+                ephemeral=True,
+            )
+            return
+
+        if canal.guild.id != interaction.guild_id:
+            await interaction.response.send_message("❌ Selecciona un canal de este servidor.", ephemeral=True)
+            return
+
+        if imagen.size > bot_profile.MAX_IMAGE_BYTES:
+            await interaction.response.send_message("❌ La imagen supera el límite máximo de 8 MB.", ephemeral=True)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+
+        try:
+            image_bytes = await imagen.read()
+            mime = bot_profile.detect_image_mime(image_bytes)
+        except ValueError as exc:
+            await interaction.followup.send(f"❌ {exc}", ephemeral=True)
+            return
+
+        target_message = None
+        if mensaje_id:
+            cleaned_id = mensaje_id.strip()
+            if not cleaned_id.isdigit():
+                await interaction.followup.send("❌ `mensaje_id` debe ser un ID numérico válido.", ephemeral=True)
+                return
+            try:
+                target_message = await canal.fetch_message(int(cleaned_id))
+            except discord.NotFound:
+                await interaction.followup.send("❌ No encontré ningún mensaje con ese ID en ese canal.", ephemeral=True)
+                return
+            except discord.Forbidden:
+                await interaction.followup.send("❌ No tengo permisos para leer mensajes en ese canal.", ephemeral=True)
+                return
+        else:
+            try:
+                async for msg in canal.history(limit=50):
+                    if msg.author.id == bot.user.id and msg.embeds:
+                        target_message = msg
+                        break
+            except discord.Forbidden:
+                await interaction.followup.send("❌ No tengo permisos para leer el historial de ese canal.", ephemeral=True)
+                return
+
+        if target_message is None:
+            await interaction.followup.send(
+                "❌ No encontré ningún mensaje del bot con embeds en ese canal.",
+                ephemeral=True,
+            )
+            return
+
+        if target_message.author.id != bot.user.id:
+            await interaction.followup.send(
+                "❌ Solo puedo editar embeds enviados por este bot.",
+                ephemeral=True,
+            )
+            return
+
+        if not target_message.embeds:
+            await interaction.followup.send("❌ Ese mensaje no contiene ningún embed.", ephemeral=True)
+            return
+
+        ext = MIME_TO_EXT[mime]
+        filename = f"banner.{ext}"
+        updated_embeds = build_updated_banner_embeds(target_message.embeds, filename, interaction.guild_id)
+        file = discord.File(io.BytesIO(image_bytes), filename=filename)
+
+        try:
+            edited = await target_message.edit(embeds=updated_embeds, attachments=[file])
+        except discord.HTTPException as exc:
+            await interaction.followup.send(f"❌ No pude actualizar el embed: {exc}", ephemeral=True)
+            return
+
+        saved_panel_note = ""
+        if panel is not None:
+            banner_url = None
+            if edited.embeds and edited.embeds[-1].image and edited.embeds[-1].image.url:
+                banner_url = edited.embeds[-1].image.url
+            elif edited.attachments:
+                banner_url = edited.attachments[0].url
+            if banner_url:
+                set_guild_banner(interaction.guild_id, panel.value, banner_url)
+                saved_panel_note = f"\n• **Guardado para panel:** `{panel.name}` en este servidor"
+
+        embed = StudioEmbed(
+            guild_id=interaction.guild_id,
+            title=f"{SERVER_EMOJIS['check']} Banner Actualizado",
+            description=(
+                f"Se actualizó la imagen del embed en {canal.mention} sin borrar el mensaje ni sus botones.\n"
+                f"• **Mensaje:** [Ir al embed]({edited.jump_url}){saved_panel_note}"
+            ),
+            color=0x2ECC71,
+        )
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     bot.tree.add_command(group)

@@ -176,6 +176,33 @@ def get_guild_branding(guild_id=None) -> dict:
     }
 
 
+def get_guild_banner(guild_id, panel_key: str, default_url: str) -> str:
+    """Return a guild-specific banner URL for a panel if configured, else default_url."""
+    resolved_id = guild_id if guild_id is not None else current_guild_id.get()
+    if resolved_id is None:
+        return default_url
+    profile = _load_guild_profiles().get(str(resolved_id))
+    if not isinstance(profile, dict):
+        return default_url
+    banners = profile.get('banners')
+    if isinstance(banners, dict) and banners.get(panel_key):
+        return banners[panel_key]
+    return default_url
+
+
+def set_guild_banner(guild_id: int, panel_key: str, url: str) -> dict:
+    """Persist a guild-specific banner URL for a panel key in bot_profiles.json."""
+    profiles = dict(_load_guild_profiles())
+    key = str(guild_id)
+    entry = dict(profiles.get(key, {}))
+    banners = dict(entry.get('banners', {})) if isinstance(entry.get('banners'), dict) else {}
+    banners[panel_key] = url
+    entry['banners'] = banners
+    profiles[key] = entry
+    write_json(GUILD_PROFILES_FILE, profiles)
+    return entry
+
+
 def apply_brand_name(text: str, brand_name: str) -> str:
     """Replace default Elyxium Studio mentions with the guild's configured brand name."""
     if not text or not brand_name or brand_name == BRAND_NAME:

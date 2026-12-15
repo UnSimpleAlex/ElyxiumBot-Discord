@@ -8,7 +8,7 @@ import time
 import discord
 from discord import app_commands
 
-from common import GuildModal, ResponsiveView, SERVER_EMOJIS, StudioEmbed, read_json, write_json
+from common import GuildModal, ResponsiveView, SERVER_EMOJIS, StudioEmbed, current_guild_id, get_guild_banner, read_json, write_json
 
 
 CONFIG_FILE = 'data/whitelist_config.json'
@@ -51,7 +51,7 @@ def render_panel(members, page=0):
     description += f'\n\n**REGISTRADOS:** {len(records)} · **PÁGINA:** {page + 1}/{pages}'
     embed = StudioEmbed(title=f"{SERVER_EMOJIS['shield']} 𝚆𝙷𝙸𝚃𝙴𝙻𝙸𝚂𝚃 · 𝙴𝙻𝚈𝚇𝙸𝚄𝙼 𝚂𝚃𝚄𝙳𝙸𝙾",
                         description=description, color=0x2ECC71)
-    embed.set_image(url=BANNER)
+    embed.set_image(url=get_guild_banner(None, 'whitelist', BANNER))
     return embed, page, pages
 
 
@@ -101,35 +101,39 @@ class WhitelistService:
                 self.bot.add_view(view, message_id=config['message_id'])
 
     async def sync(self, guild_id):
-        config = self.config[str(guild_id)]
-        channel = self.bot.get_channel(config['channel_id']) or await self.bot.fetch_channel(config['channel_id'])
-        embed, page, pages = render_panel(self.members.get(str(guild_id), {}), config.get('page', 0))
-        view = WhitelistView(self, guild_id, page)
-        view.previous.disabled, view.next.disabled = page == 0, page + 1 >= pages
-        old_id, old_channel_id = config.get('message_id'), config.get('panel_channel_id', config['channel_id'])
-        message = None
-        if old_id and old_channel_id == channel.id:
-            try:
-                message = await channel.fetch_message(old_id)
-                await message.edit(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-            except discord.NotFound:
-                message = None
-        if message is None:
-            message = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
-        previous = self.views.get(guild_id)
-        if previous:
-            previous.stop()
-        self.views[guild_id] = view
-        config.update(message_id=message.id, panel_channel_id=channel.id, page=page)
-        write_json(CONFIG_FILE, self.config)
-        if old_id and old_channel_id != channel.id:
-            try:
-                old_channel = self.bot.get_channel(old_channel_id) or await self.bot.fetch_channel(old_channel_id)
-                await old_channel.get_partial_message(old_id).delete()
-            except discord.NotFound:
-                pass
-            except discord.HTTPException:
-                logging.exception('Could not remove retired whitelist panel')
+        token = current_guild_id.set(guild_id)
+        try:
+            config = self.config[str(guild_id)]
+            channel = self.bot.get_channel(config['channel_id']) or await self.bot.fetch_channel(config['channel_id'])
+            embed, page, pages = render_panel(self.members.get(str(guild_id), {}), config.get('page', 0))
+            view = WhitelistView(self, guild_id, page)
+            view.previous.disabled, view.next.disabled = page == 0, page + 1 >= pages
+            old_id, old_channel_id = config.get('message_id'), config.get('panel_channel_id', config['channel_id'])
+            message = None
+            if old_id and old_channel_id == channel.id:
+                try:
+                    message = await channel.fetch_message(old_id)
+                    await message.edit(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+                except discord.NotFound:
+                    message = None
+            if message is None:
+                message = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+            previous = self.views.get(guild_id)
+            if previous:
+                previous.stop()
+            self.views[guild_id] = view
+            config.update(message_id=message.id, panel_channel_id=channel.id, page=page)
+            write_json(CONFIG_FILE, self.config)
+            if old_id and old_channel_id != channel.id:
+                try:
+                    old_channel = self.bot.get_channel(old_channel_id) or await self.bot.fetch_channel(old_channel_id)
+                    await old_channel.get_partial_message(old_id).delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    logging.exception('Could not remove retired whitelist panel')
+        finally:
+            current_guild_id.reset(token)
 
     async def safe_sync(self, guild_id):
         try:

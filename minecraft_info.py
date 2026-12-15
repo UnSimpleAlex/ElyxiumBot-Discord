@@ -1,7 +1,7 @@
 """Public Minecraft connection details shared by slash and prefix commands."""
 import discord
 
-from common import SERVER_EMOJIS, StudioEmbed
+from common import SERVER_EMOJIS, StudioEmbed, get_guild_banner
 
 
 JAVA_ADDRESS = 'play.elyxium.online'
@@ -17,7 +17,7 @@ def build_server_embed():
     embed.add_field(name=f"{SERVER_EMOJIS['community']} DIRECCIÓN DEL SERVIDOR", value=f'```{JAVA_ADDRESS}```', inline=False)
     embed.add_field(name=f"{SERVER_EMOJIS['badge']} VERSIÓN", value=f'**{JAVA_VERSION}**', inline=True)
     embed.add_field(name=f"{SERVER_EMOJIS['document']} EDICIÓN", value='**JAVA EDITION**', inline=True)
-    embed.set_image(url=SERVER_BANNER)
+    embed.set_image(url=get_guild_banner(None, 'ip', SERVER_BANNER))
     return embed
 
 

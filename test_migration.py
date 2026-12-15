@@ -152,7 +152,41 @@ class MigrationTests(unittest.TestCase):
             save.assert_called_once()
             self.assertEqual(ticket.get_guild_ticket_settings(500)["support_role_id"], 777)
 
-    def test_setup_registers_migrar_group(self):
+    def test_build_updated_banner_embeds_preserves_content_and_replaces_image(self):
+        first = discord.Embed(title="Embed 1", description="Texto 1")
+        second = discord.Embed(title="Embed 2", description="Texto 2", color=0x2ECC71)
+        second.add_field(name="Campo", value="Valor")
+        second.set_image(url="https://old.example.com/old.png")
+
+        updated = migration.build_updated_banner_embeds([first, second], "banner.png", 500)
+        self.assertEqual(len(updated), 2)
+        self.assertIsNone(updated[0].image.url)
+        self.assertEqual(updated[1].image.url, "attachment://banner.png")
+        self.assertEqual(updated[1].title, "Embed 2")
+        self.assertEqual(updated[1].fields[0].name, "Campo")
+
+    def test_per_guild_banner_override_and_fallback(self):
+        profiles = {
+            "500": {
+                "nick": "Hydra Studio",
+                "banners": {"whitelist": "https://cdn.discordapp.com/attachments/1/2/hydra_wl.png"},
+            }
+        }
+        with patch("common.read_json", return_value=profiles):
+            self.assertEqual(
+                common.get_guild_banner(500, "whitelist", "https://default.png"),
+                "https://cdn.discordapp.com/attachments/1/2/hydra_wl.png",
+            )
+            self.assertEqual(
+                common.get_guild_banner(500, "sugerencias", "https://default.png"),
+                "https://default.png",
+            )
+            self.assertEqual(
+                common.get_guild_banner(999, "whitelist", "https://default.png"),
+                "https://default.png",
+            )
+
+    def test_setup_registers_migrar_group_and_actualizar_banner(self):
         intents = discord.Intents.none()
         client = discord.Client(intents=intents)
         tree = discord.app_commands.CommandTree(client)
@@ -160,7 +194,12 @@ class MigrationTests(unittest.TestCase):
         migration.setup(fake_bot)
         cmd = tree.get_command("migrar")
         self.assertIsNotNone(cmd)
-        self.assertEqual({c.name for c in cmd.commands}, {"emojis", "embeds", "ajustes_tickets"})
+        self.assertEqual(
+            {c.name for c in cmd.commands},
+            {"emojis", "embeds", "ajustes_tickets", "paneles"},
+        )
+        banner_cmd = tree.get_command("actualizar_banner")
+        self.assertIsNotNone(banner_cmd)
 
 
 if __name__ == "__main__":

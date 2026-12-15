@@ -9,7 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from common import GuildModal, ResponsiveView, SERVER_EMOJIS, StudioEmbed, read_json, write_json
+from common import GuildModal, ResponsiveView, SERVER_EMOJIS, StudioEmbed, current_guild_id, get_guild_banner, read_json, write_json
 
 
 CONFIG_FILE = 'data/creators_config.json'
@@ -82,7 +82,7 @@ def render_panel():
                                     'Selecciona **DIRECTO** o **VIDEO** y comparte el enlace de tu publicación.',
                         color=CREATOR_COLOR)
     embed.add_field(name='PLATAFORMAS', value='  ·  '.join(f'{emoji} {name}' for name, emoji in PLATFORM_EMOJIS.items()), inline=False)
-    embed.set_image(url=CREATOR_BANNER)
+    embed.set_image(url=get_guild_banner(None, 'creadores', CREATOR_BANNER))
     return embed
 
 
@@ -104,7 +104,7 @@ def render_announcement(user, platform, url, kind, headline='', summary=''):
         author['icon_url'] = avatar
         embed.set_thumbnail(url=avatar)
     embed.set_author(**author)
-    embed.set_image(url=CREATOR_BANNER)
+    embed.set_image(url=get_guild_banner(None, 'creadores', CREATOR_BANNER))
     return embed
 
 
@@ -139,36 +139,40 @@ class CreatorService:
                 self.bot.add_view(view, message_id=config['panel_message_id'])
 
     async def ensure_panel(self, guild_id):
-        config = self.config[str(guild_id)]
-        channel = self.bot.get_channel(config['channel_id']) or await self.bot.fetch_channel(config['channel_id'])
-        old_id = config.get('panel_message_id')
-        old_channel_id = config.get('panel_channel_id', config['channel_id'])
-        view = self.panel_views.get(guild_id) or CreatorView(self, guild_id, channel.id)
-        if old_id and old_channel_id == channel.id:
-            try:
-                message = await channel.fetch_message(old_id)
-                await message.edit(embed=render_panel(), view=view)
-                self.panel_views[guild_id] = view
-                return
-            except discord.NotFound:
-                pass
-        view = CreatorView(self, guild_id, channel.id)
-        message = await channel.send(embed=render_panel(), view=view,
-                                     allowed_mentions=discord.AllowedMentions.none())
-        previous = self.panel_views.get(guild_id)
-        if previous:
-            previous.stop()
-        self.panel_views[guild_id] = view
-        config['panel_message_id'], config['panel_channel_id'] = message.id, channel.id
-        write_json(CONFIG_FILE, self.config)
-        if old_id and old_channel_id != channel.id:
-            try:
-                old_channel = self.bot.get_channel(old_channel_id) or await self.bot.fetch_channel(old_channel_id)
-                await old_channel.get_partial_message(old_id).delete()
-            except discord.NotFound:
-                pass
-            except discord.HTTPException:
-                logging.exception('Could not remove retired creator panel')
+        token = current_guild_id.set(guild_id)
+        try:
+            config = self.config[str(guild_id)]
+            channel = self.bot.get_channel(config['channel_id']) or await self.bot.fetch_channel(config['channel_id'])
+            old_id = config.get('panel_message_id')
+            old_channel_id = config.get('panel_channel_id', config['channel_id'])
+            view = self.panel_views.get(guild_id) or CreatorView(self, guild_id, channel.id)
+            if old_id and old_channel_id == channel.id:
+                try:
+                    message = await channel.fetch_message(old_id)
+                    await message.edit(embed=render_panel(), view=view)
+                    self.panel_views[guild_id] = view
+                    return
+                except discord.NotFound:
+                    pass
+            view = CreatorView(self, guild_id, channel.id)
+            message = await channel.send(embed=render_panel(), view=view,
+                                         allowed_mentions=discord.AllowedMentions.none())
+            previous = self.panel_views.get(guild_id)
+            if previous:
+                previous.stop()
+            self.panel_views[guild_id] = view
+            config['panel_message_id'], config['panel_channel_id'] = message.id, channel.id
+            write_json(CONFIG_FILE, self.config)
+            if old_id and old_channel_id != channel.id:
+                try:
+                    old_channel = self.bot.get_channel(old_channel_id) or await self.bot.fetch_channel(old_channel_id)
+                    await old_channel.get_partial_message(old_id).delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException:
+                    logging.exception('Could not remove retired creator panel')
+        finally:
+            current_guild_id.reset(token)
 
     async def ensure_panels(self):
         async with self.lock:

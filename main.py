@@ -220,7 +220,9 @@ async def help_slash(interaction: discord.Interaction):
                     "`/perfil_bot restablecer` - Restablecer perfil a valores globales", inline=False)
     embed.add_field(name="Migración entre Servidores", value="`/migrar emojis <id_servidor_origen>` - Copia emojis personalizados al servidor actual\n"
                     "`/migrar embeds <id_servidor_origen>` - Migra embeds remapeando roles, canales, emojis y marca\n"
+                    "`/migrar paneles <id_servidor_origen>` - Migra paneles interactivos (tickets, verificación, sugerencias, whitelist, creadores)\n"
                     "`/migrar ajustes_tickets <id_servidor_origen>` - Mapea categoría y rol de soporte por nombre\n"
+                    "`/actualizar_banner <canal> <imagen>` - Sube y actualiza el banner de un embed publicado automáticamente\n"
                     "`/ticket servidor` - Configurar categoría/rol de tickets para este servidor", inline=False)
     embed.set_footer(text="Elyxium Studio - Sistema Completo con Captcha")
     embed.timestamp = discord.utils.utcnow()
