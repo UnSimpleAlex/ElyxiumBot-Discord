@@ -6,7 +6,7 @@ from typing import Optional
 import asyncio
 import logging
 
-from common import configure_console, read_json, write_json, ResponsiveView, StudioEmbed, VERIFICATION_BANNER, SERVER_EMOJIS, CUSTOM_EMOJI_PATTERN
+from common import configure_console, read_json, write_json, GuildModal, ResponsiveView, StudioEmbed, VERIFICATION_BANNER, SERVER_EMOJIS, CUSTOM_EMOJI_PATTERN
 
 
 configure_console()
@@ -443,7 +443,7 @@ class EditVerificationFieldSelect(discord.ui.Select):
         modal.embed_builder = self.embed_builder
         await interaction.response.send_modal(modal)
 
-class EditVerificationModal(discord.ui.Modal):
+class EditVerificationModal(GuildModal):
     def __init__(self, field_name, current_value, field_type, placeholder=None, style=None, max_length=None):
         super().__init__(title=f"Editar {field_name}")
         self.field_type = field_type
@@ -468,7 +468,7 @@ class EditVerificationModal(discord.ui.Modal):
             view=EditVerificationEmbedView(self.verification_id, self.embed_builder, interaction.user.id)
         )
 
-class AddVerificationFieldModal(discord.ui.Modal):
+class AddVerificationFieldModal(GuildModal):
     def __init__(self):
         super().__init__(title="Agregar Campo")
         self.field_name = discord.ui.TextInput(label="Nombre", max_length=256, required=True)
@@ -492,7 +492,7 @@ class AddVerificationFieldModal(discord.ui.Modal):
             view=EditVerificationEmbedView(self.verification_id, self.embed_builder, interaction.user.id)
         )
 
-class EditVerificationButtonEmojiModal(discord.ui.Modal):
+class EditVerificationButtonEmojiModal(GuildModal):
     def __init__(self, verification_id, current_emoji):
         super().__init__(title="Editar Emoji del Botón")
         self.verification_id = verification_id

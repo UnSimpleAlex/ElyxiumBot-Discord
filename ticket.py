@@ -9,7 +9,7 @@ import time
 from typing import Optional
 from datetime import datetime
 
-from common import configure_console, ensure_data_dir, write_json, read_json, ResponsiveView, StudioEmbed, TICKET_BANNER, TICKET_OPTION_EMOJIS, SERVER_EMOJIS
+from common import configure_console, ensure_data_dir, write_json, read_json, GuildModal, ResponsiveView, StudioEmbed, TICKET_BANNER, TICKET_OPTION_EMOJIS, SERVER_EMOJIS
 
 
 configure_console()
@@ -216,7 +216,7 @@ def open_ticket_for(guild, user_id):
     return None
 
 
-class TicketIntakeModal(discord.ui.Modal):
+class TicketIntakeModal(GuildModal):
     def __init__(self, category, user_id, guild_id):
         super().__init__(title=ticket_options[category]['label'][:45], timeout=300)
         self.category, self.user_id, self.guild_id = category, user_id, guild_id
@@ -591,7 +591,7 @@ class EditTicketFieldSelect(discord.ui.Select):
         modal.config_id = self.config_id
         await interaction.response.send_modal(modal)
 
-class EditTicketModal(discord.ui.Modal):
+class EditTicketModal(GuildModal):
     def __init__(self, field_name, current_value, field_type, placeholder=None, style=None, max_length=None):
         super().__init__(title=f"Editar {field_name}")
         self.field_type = field_type

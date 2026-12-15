@@ -3,7 +3,7 @@ from typing import Optional
 import discord
 from discord import app_commands
 
-from common import admin_app_check, parse_hex_color, read_json, write_json, ResponsiveView, StudioEmbed, SERVER_EMOJIS, BRAND_FOOTER, BRAND_LOGO, FAQ_BANNER
+from common import admin_app_check, parse_hex_color, read_json, write_json, GuildModal, ResponsiveView, StudioEmbed, SERVER_EMOJIS, BRAND_FOOTER, BRAND_LOGO, FAQ_BANNER
 
 
 EMBEDS_STORAGE_FILE = "data/embeds_storage.json"
@@ -270,7 +270,7 @@ class EditEmbedFieldSelect(discord.ui.Select):
         await interaction.response.send_modal(modal)
 
 
-class EditModal(discord.ui.Modal):
+class EditModal(GuildModal):
     def __init__(self, field_name, current_value, field_type, placeholder=None, style=None, max_length=None):
         super().__init__(title=f"Editar {field_name}")
         self.field_type = field_type
@@ -297,7 +297,7 @@ class EditModal(discord.ui.Modal):
         )
 
 
-class AddEmbedFieldModal(discord.ui.Modal):
+class AddEmbedFieldModal(GuildModal):
     def __init__(self):
         super().__init__(title="Agregar Campo")
         self.field_name = discord.ui.TextInput(label="Nombre", max_length=256, required=True)

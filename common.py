@@ -1,3 +1,4 @@
+import contextvars
 import json
 import logging
 import os
@@ -11,8 +12,15 @@ from discord import app_commands
 
 
 DATA_DIR = Path("data")
+GUILD_PROFILES_FILE = DATA_DIR / "bot_profiles.json"
+BRAND_NAME = 'Elyxium Studio'
 BRAND_FOOTER = '© Elyxium Studio Copyright 2026'
 BRAND_LOGO = 'https://res.cloudinary.com/y08rn1qr/image/upload/v1790138294/IsotipoSinFondo.png'
+MONOSPACE_BRAND_NAME = '𝙴𝙻𝚈𝚇𝙸𝚄𝙼 𝚂𝚃𝚄𝙳𝙸𝙾'
+BRAND_NAME_PATTERN = re.compile(r'elyxium\s+studio', re.IGNORECASE)
+
+current_guild_id: contextvars.ContextVar = contextvars.ContextVar('current_guild_id', default=None)
+_guild_profiles_cache = None
 TICKET_BANNER = 'https://res.cloudinary.com/y08rn1qr/image/upload/v1791069402/11f5e871-f272-4896-bea5-9564d8b268d5.png'
 FAQ_BANNER = 'https://res.cloudinary.com/y08rn1qr/image/upload/v1791075301/d26f357d-d37d-4c81-b3f2-9fe7cf55ff0a.png'
 VERIFICATION_BANNER = 'https://res.cloudinary.com/y08rn1qr/image/upload/v1791069538/5011a91b-0071-461f-aed7-7628c445bd4c.png'
@@ -97,25 +105,124 @@ def unique_embed_emojis(data):
         part[name] = CUSTOM_EMOJI_PATTERN.sub(replace, part[name])
 
 
+def to_monospace_text(text: str) -> str:
+    """Convert ASCII alphanumerics to mathematical monospace characters for headings."""
+    result = []
+    for char in str(text):
+        code = ord(char)
+        if 65 <= code <= 90:  # A-Z
+            result.append(chr(0x1D670 + (code - 65)))
+        elif 97 <= code <= 122:  # a-z
+            result.append(chr(0x1D68A + (code - 97)))
+        elif 48 <= code <= 57:  # 0-9
+            result.append(chr(0x1D7F6 + (code - 48)))
+        else:
+            result.append(char)
+    return ''.join(result)
+
+
+def invalidate_guild_profiles_cache():
+    global _guild_profiles_cache
+    _guild_profiles_cache = None
+
+
+def _load_guild_profiles() -> dict:
+    global _guild_profiles_cache
+    if _guild_profiles_cache is None:
+        data = read_json(GUILD_PROFILES_FILE, {})
+        _guild_profiles_cache = data if isinstance(data, dict) else {}
+    return _guild_profiles_cache
+
+
+def get_guild_branding(guild_id=None) -> dict:
+    """Return effective brand name, footer text, and logo URL for a guild."""
+    resolved_id = guild_id if guild_id is not None else current_guild_id.get()
+    if resolved_id is None:
+        return {
+            'name': BRAND_NAME,
+            'footer_text': BRAND_FOOTER,
+            'logo_url': BRAND_LOGO,
+            'is_custom': False,
+        }
+
+    profile = _load_guild_profiles().get(str(resolved_id))
+    if not isinstance(profile, dict):
+        return {
+            'name': BRAND_NAME,
+            'footer_text': BRAND_FOOTER,
+            'logo_url': BRAND_LOGO,
+            'is_custom': False,
+        }
+
+    custom_name = (profile.get('nick') or '').strip() or None
+    custom_footer = (profile.get('footer_text') or '').strip() or None
+    custom_logo = (profile.get('logo_url') or '').strip() or None
+
+    name = custom_name or BRAND_NAME
+    if custom_footer:
+        footer_text = custom_footer
+    elif custom_name:
+        footer_text = f'© {custom_name} Copyright 2026'
+    else:
+        footer_text = BRAND_FOOTER
+
+    logo_url = custom_logo or BRAND_LOGO
+    is_custom = bool(custom_name or custom_footer or custom_logo)
+    return {
+        'name': name,
+        'footer_text': footer_text,
+        'logo_url': logo_url,
+        'is_custom': is_custom,
+    }
+
+
+def apply_brand_name(text: str, brand_name: str) -> str:
+    """Replace default Elyxium Studio mentions with the guild's configured brand name."""
+    if not text or not brand_name or brand_name == BRAND_NAME:
+        return text
+    text = text.replace(MONOSPACE_BRAND_NAME, to_monospace_text(brand_name.upper()))
+
+    def replace_match(match):
+        matched = match.group(0)
+        if matched.isupper():
+            return brand_name.upper()
+        if matched.islower():
+            return brand_name.lower()
+        return brand_name
+
+    return BRAND_NAME_PATTERN.sub(replace_match, text)
+
+
 class StudioEmbed(discord.Embed):
-    """Use the same studio signature on every generated embed."""
-    def __init__(self, **kwargs):
+    """Use the guild's brand signature (or default studio signature) on every embed."""
+    def __init__(self, *, guild_id=None, **kwargs):
+        self._guild_id = guild_id if guild_id is not None else current_guild_id.get()
         super().__init__(**kwargs)
         self.set_footer()
 
+    def _branding(self):
+        return get_guild_branding(self._guild_id)
+
     def to_dict(self):
         data = super().to_dict()
+        branding = self._branding()
+        brand_name = branding['name']
+
         for name in ('description',):
             if name in data:
-                data[name] = server_emoji_text(data[name])
+                data[name] = server_emoji_text(apply_brand_name(data[name], brand_name))
         if 'fields' in data:
             data['fields'] = [dict(field) for field in data['fields']]
         for field in data.get('fields', []):
             for name in ('name', 'value'):
-                field[name] = server_emoji_text(field[name], 256 if name == 'name' else 1024)
-        original_title = server_emoji_text(data.get('title') or '')
+                field[name] = server_emoji_text(
+                    apply_brand_name(field[name], brand_name),
+                    256 if name == 'name' else 1024,
+                )
+        original_title = server_emoji_text(apply_brand_name(data.get('title') or '', brand_name))
         existing = CUSTOM_EMOJI_PATTERN.search(original_title)
-        title = CUSTOM_EMOJI_PATTERN.sub('', original_title).strip() or '𝙴𝙻𝚈𝚇𝙸𝚄𝙼 𝚂𝚃𝚄𝙳𝙸𝙾'
+        default_title = MONOSPACE_BRAND_NAME if brand_name == BRAND_NAME else to_monospace_text(brand_name.upper())
+        title = CUSTOM_EMOJI_PATTERN.sub('', original_title).strip() or default_title
         if existing:
             emoji = existing.group()
             known = {value.split(':')[1]: value for value in SERVER_EMOJIS.values()}
@@ -136,10 +243,16 @@ class StudioEmbed(discord.Embed):
         return data
 
     def set_footer(self, *, text=None, icon_url=None):
-        return super().set_footer(text=BRAND_FOOTER, icon_url=BRAND_LOGO)
+        branding = self._branding()
+        return super().set_footer(text=branding['footer_text'], icon_url=branding['logo_url'])
 
 
 class ResponsiveView(discord.ui.View):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is not None:
+            current_guild_id.set(interaction.guild_id)
+        return True
+
     async def on_error(self, interaction, error, item):
         logging.error('Button failed: %s', getattr(item, 'custom_id', None),
                       exc_info=(type(error), error, error.__traceback__))
@@ -151,6 +264,13 @@ class ResponsiveView(discord.ui.View):
                 await interaction.response.send_message(message, ephemeral=True)
         except discord.HTTPException:
             logging.warning('Interaction expired before error could be delivered')
+
+
+class GuildModal(discord.ui.Modal):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.guild_id is not None:
+            current_guild_id.set(interaction.guild_id)
+        return True
 
 
 def configure_console():
@@ -183,6 +303,8 @@ def write_json(path, data):
         json.dump(data, file, ensure_ascii=False, indent=2)
 
     os.replace(temp_path, file_path)
+    if file_path.name == GUILD_PROFILES_FILE.name:
+        invalidate_guild_profiles_cache()
     from storage import storage
     storage.enqueue(file_path, data)
 

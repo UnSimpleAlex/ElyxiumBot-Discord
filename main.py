@@ -1,8 +1,10 @@
 import os
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
+import bot_profile
 import captcha
 import general_embeds
 import ticket
@@ -11,7 +13,7 @@ import suggestions
 import creators
 import minecraft_info
 import whitelist
-from common import configure_console, ensure_data_dir, StudioEmbed, update_panel_banners, update_verification_emojis, update_verification_color, update_ticket_option_emojis, update_faq_banner, update_faq_profile
+from common import configure_console, current_guild_id, ensure_data_dir, StudioEmbed, update_panel_banners, update_verification_emojis, update_verification_color, update_ticket_option_emojis, update_faq_banner, update_faq_profile
 from storage import storage
 
 
@@ -30,6 +32,12 @@ ADMIN_ROLE_ID = int(os.getenv("ADMIN_ROLE_ID", "1431811950794248310"))
 TOKEN = os.getenv("DISCORD_TOKEN")
 
 
+class GuildContextCommandTree(app_commands.CommandTree):
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        current_guild_id.set(interaction.guild_id)
+        return await super().interaction_check(interaction)
+
+
 class Bot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
@@ -42,7 +50,12 @@ class Bot(commands.Bot):
             intents=intents,
             help_command=None,
             allowed_mentions=discord.AllowedMentions.none(),
+            tree_cls=GuildContextCommandTree,
         )
+        self.before_invoke(self._set_prefix_guild_context)
+
+    async def _set_prefix_guild_context(self, ctx):
+        current_guild_id.set(ctx.guild.id if ctx.guild else None)
 
     async def setup_hook(self):
         await storage.start()
@@ -69,6 +82,7 @@ class Bot(commands.Bot):
         self._setup_system("creadores", lambda: creators.setup(self))
         self._setup_system("Minecraft", lambda: minecraft_info.setup(self))
         self._setup_system("whitelist", lambda: whitelist.setup(self))
+        self._setup_system("perfil del bot", lambda: bot_profile.setup(self))
 
         synced = await self.tree.sync()
         print(f"✅ {len(synced)} comandos slash globales sincronizados")
@@ -106,6 +120,15 @@ class Bot(commands.Bot):
         print("  • Verificación: ✅")
         print("  • Captcha: ✅")
         print("  • Tickets: ✅")
+        print("  • Perfil por servidor: ✅")
+
+    async def on_guild_join(self, guild):
+        try:
+            self.tree.copy_global_to(guild=guild)
+            synced = await self.tree.sync(guild=guild)
+            print(f"✅ {len(synced)} comandos slash sincronizados al unirse a {guild.name} ({guild.id})")
+        except Exception as exc:
+            print(f"❌ Error sincronizando comandos al unirse a {guild.name}: {exc}")
 
 
 bot = Bot()
@@ -190,6 +213,9 @@ async def help_slash(interaction: discord.Interaction):
     embed.add_field(name="Whitelist", value="`/whitelist configurar` - Panel de registro\n"
                     "`/whitelist agregar`, `/whitelist editar`, `/whitelist eliminar` - Gestionar nicknames\n"
                     "`/whitelist exportar`, `/whitelist exportar_minusculas` - Descargar la lista", inline=False)
+    embed.add_field(name="Perfil del Bot (por servidor)", value="`/perfil_bot configurar` - Cambia nombre, logo, banner y descripción en este servidor\n"
+                    "`/perfil_bot ver` - Ver perfil configurado en este servidor\n"
+                    "`/perfil_bot restablecer` - Restablecer perfil a valores globales", inline=False)
     embed.set_footer(text="Elyxium Studio - Sistema Completo con Captcha")
     embed.timestamp = discord.utils.utcnow()
 

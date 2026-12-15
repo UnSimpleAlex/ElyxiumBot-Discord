@@ -9,7 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from common import ResponsiveView, SERVER_EMOJIS, StudioEmbed, read_json, write_json
+from common import GuildModal, ResponsiveView, SERVER_EMOJIS, StudioEmbed, read_json, write_json
 
 
 CONFIG_FILE = 'data/creators_config.json'
@@ -274,7 +274,7 @@ class CreatorView(ResponsiveView):
         await self.open_form(interaction, 'video')
 
 
-class CreatorModal(discord.ui.Modal):
+class CreatorModal(GuildModal):
     def __init__(self, service, author_id, guild_id, channel_id, kind):
         super().__init__(title='Compartir ' + kind, timeout=180)
         self.service, self.author_id, self.guild_id, self.channel_id, self.kind = service, author_id, guild_id, channel_id, kind

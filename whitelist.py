@@ -8,7 +8,7 @@ import time
 import discord
 from discord import app_commands
 
-from common import ResponsiveView, SERVER_EMOJIS, StudioEmbed, read_json, write_json
+from common import GuildModal, ResponsiveView, SERVER_EMOJIS, StudioEmbed, read_json, write_json
 
 
 CONFIG_FILE = 'data/whitelist_config.json'
@@ -191,7 +191,7 @@ class WhitelistView(ResponsiveView):
         await self.turn_page(interaction, 1)
 
 
-class NicknameModal(discord.ui.Modal):
+class NicknameModal(GuildModal):
     def __init__(self, service, interaction):
         super().__init__(title='Registrar nickname de Minecraft', timeout=180)
         self.service, self.guild_id, self.user_id = service, interaction.guild_id, interaction.user.id

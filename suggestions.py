@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from common import ResponsiveView, read_json, write_json, StudioEmbed
+from common import GuildModal, ResponsiveView, read_json, write_json, StudioEmbed
 
 
 CONFIG_FILE = 'data/suggestions_config.json'
@@ -371,7 +371,7 @@ class CommandFormView(ResponsiveView):
         await self.service.open_form(interaction)
 
 
-class SuggestionModal(discord.ui.Modal):
+class SuggestionModal(GuildModal):
     def __init__(self, service, request):
         super().__init__(title='Nueva sugerencia', timeout=180)
         self.request = request
@@ -443,7 +443,7 @@ class ReviewView(ResponsiveView):
         await self.open_review(interaction, 'deleted')
 
 
-class ReviewModal(discord.ui.Modal):
+class ReviewModal(GuildModal):
     def __init__(self, view, action):
         super().__init__(title={'accepted': 'Aceptar sugerencia', 'denied': 'Denegar sugerencia', 'deleted': 'Confirmar eliminación'}[action], timeout=180)
         self.view, self.action = view, action

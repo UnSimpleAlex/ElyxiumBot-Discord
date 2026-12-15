@@ -202,7 +202,7 @@ def _format_captcha_text(text, user, guild, result):
 
 def build_captcha_embed(user, guild, result, use_image_description=False):
     """Construye el embed configurable que recibe el usuario con su código."""
-    embed = StudioEmbed()
+    embed = StudioEmbed(guild_id=getattr(guild, "id", None))
     embed.title = _format_captcha_text(captcha_embed_config.get("title"), user, guild, result)
     description_key = "image_description" if use_image_description else "description"
     description_template = captcha_embed_config.get(description_key) or captcha_embed_config.get("description")
@@ -477,7 +477,7 @@ def _parse_color(color, fallback):
 def build_captcha_prompt_embed(user, guild, dm_sent=True):
     """Construye el embed temporal que muestra el botón para ingresar el código."""
     prefix = "dm" if dm_sent else "fallback"
-    embed = StudioEmbed()
+    embed = StudioEmbed(guild_id=getattr(guild, "id", None))
     embed.title = _format_captcha_text(captcha_prompt_config.get(f"{prefix}_title"), user, guild, {})
     embed.description = _format_captcha_text(captcha_prompt_config.get(f"{prefix}_description"), user, guild, {})
     embed.color = _parse_color(
