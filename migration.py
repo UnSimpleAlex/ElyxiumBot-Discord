@@ -525,12 +525,12 @@ def setup(bot):
             if ticket_dest_channel and ticket.ticket_configs:
                 config_id = "ticket_1" if "ticket_1" in ticket.ticket_configs else next(iter(ticket.ticket_configs))
                 builder = ticket.ticket_configs[config_id]
-                t_embed = builder.to_embed()
-                t_view = ticket.TicketView(config_id)
                 try:
+                    t_embed = builder.to_embed()
+                    t_view = ticket.TicketSelectView()
                     await ticket_dest_channel.send(embed=t_embed, view=t_view)
                     results.append(f"• **Tickets:** ✅ Panel publicado en {ticket_dest_channel.mention}")
-                except discord.HTTPException as exc:
+                except Exception as exc:
                     results.append(f"• **Tickets:** ❌ Error al publicar ({exc})")
             else:
                 results.append("• **Tickets:** ⚠️ No se detectó canal coincidente con panel de tickets (usa `/ticket_enviar`)")
@@ -584,7 +584,7 @@ def setup(bot):
                         results.append(
                             f"• **Verificación:** ✅ Panel publicado en {verify_dest_channel.mention} (rol <@&{dest_role_id}>)"
                         )
-                    except discord.HTTPException as exc:
+                    except Exception as exc:
                         results.append(f"• **Verificación:** ❌ Error al publicar ({exc})")
                 else:
                     results.append(
@@ -610,11 +610,14 @@ def setup(bot):
                     }
                     if cmd_role:
                         new_sug["command_role_id"] = cmd_role
-                    async with sug_service.lock:
-                        sug_service.config[str(dest_guild.id)] = new_sug
-                        write_json(suggestions.CONFIG_FILE, sug_service.config)
-                        await sug_service.move_panel(dest_guild.id)
-                    results.append(f"• **Sugerencias:** ✅ Panel publicado en <#{pub_ch}> (staff: <#{stf_ch}>)")
+                    try:
+                        async with sug_service.lock:
+                            sug_service.config[str(dest_guild.id)] = new_sug
+                            write_json(suggestions.CONFIG_FILE, sug_service.config)
+                            await sug_service.move_panel(dest_guild.id)
+                        results.append(f"• **Sugerencias:** ✅ Panel publicado en <#{pub_ch}> (staff: <#{stf_ch}>)")
+                    except Exception as exc:
+                        results.append(f"• **Sugerencias:** ❌ Error al publicar ({exc})")
                 else:
                     results.append("• **Sugerencias:** ⚠️ No coincidieron canal público/staff o rol de revisión")
             else:
@@ -626,15 +629,18 @@ def setup(bot):
             if wl_service and src_wl and src_wl.get("enabled"):
                 wl_ch = id_maps["channels"].get(src_wl.get("channel_id"))
                 if wl_ch:
-                    async with wl_service.lock:
-                        wl_service.config[str(dest_guild.id)] = {
-                            "enabled": True,
-                            "channel_id": wl_ch,
-                            "page": 0,
-                        }
-                        write_json(whitelist.CONFIG_FILE, wl_service.config)
-                        await wl_service.sync(dest_guild.id)
-                    results.append(f"• **Whitelist:** ✅ Panel publicado en <#{wl_ch}>")
+                    try:
+                        async with wl_service.lock:
+                            wl_service.config[str(dest_guild.id)] = {
+                                "enabled": True,
+                                "channel_id": wl_ch,
+                                "page": 0,
+                            }
+                            write_json(whitelist.CONFIG_FILE, wl_service.config)
+                            await wl_service.sync(dest_guild.id)
+                        results.append(f"• **Whitelist:** ✅ Panel publicado en <#{wl_ch}>")
+                    except Exception as exc:
+                        results.append(f"• **Whitelist:** ❌ Error al publicar ({exc})")
                 else:
                     results.append("• **Whitelist:** ⚠️ No coincidió el canal de whitelist por nombre")
             else:
@@ -647,16 +653,19 @@ def setup(bot):
                 cr_ch = id_maps["channels"].get(src_cr.get("channel_id"))
                 cr_roles = [id_maps["roles"][rid] for rid in src_cr.get("role_ids", []) if rid in id_maps["roles"]]
                 if cr_ch and cr_roles:
-                    async with cr_service.lock:
-                        cr_service.config[str(dest_guild.id)] = {
-                            "enabled": True,
-                            "channel_id": cr_ch,
-                            "role_ids": cr_roles,
-                            "cooldown": src_cr.get("cooldown", 300),
-                        }
-                        write_json(creators.CONFIG_FILE, cr_service.config)
-                        await cr_service.ensure_panel(dest_guild.id)
-                    results.append(f"• **Creadores:** ✅ Panel publicado en <#{cr_ch}>")
+                    try:
+                        async with cr_service.lock:
+                            cr_service.config[str(dest_guild.id)] = {
+                                "enabled": True,
+                                "channel_id": cr_ch,
+                                "role_ids": cr_roles,
+                                "cooldown": src_cr.get("cooldown", 300),
+                            }
+                            write_json(creators.CONFIG_FILE, cr_service.config)
+                            await cr_service.ensure_panel(dest_guild.id)
+                        results.append(f"• **Creadores:** ✅ Panel publicado en <#{cr_ch}>")
+                    except Exception as exc:
+                        results.append(f"• **Creadores:** ❌ Error al publicar ({exc})")
                 else:
                     results.append("• **Creadores:** ⚠️ No coincidió el canal o roles de creadores")
             else:
