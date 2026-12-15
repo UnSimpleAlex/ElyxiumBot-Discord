@@ -2,6 +2,7 @@
 import asyncio
 import io
 import re
+import unicodedata
 from typing import Optional
 
 import discord
@@ -25,30 +26,59 @@ def normalize_name(name: str) -> str:
     return (name or "").strip().lower()
 
 
+def strip_decorations(name: str) -> str:
+    """Normalize channel/role names ignoring emojis, accents, and decorative separators."""
+    decomposed = unicodedata.normalize("NFKD", str(name or ""))
+    without_accents = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"[^a-zA-Z0-9]+", " ", without_accents).strip().lower()
+
+
+def _build_lookup(items, key_fn):
+    exact = {}
+    fuzzy = {}
+    for item in items:
+        raw_name = key_fn(item)
+        exact_key = normalize_name(raw_name)
+        if exact_key and exact_key not in exact:
+            exact[exact_key] = item
+        fuzzy_key = strip_decorations(raw_name)
+        if fuzzy_key and fuzzy_key not in fuzzy:
+            fuzzy[fuzzy_key] = item
+    return exact, fuzzy
+
+
+def _find_match(name: str, exact: dict, fuzzy: dict):
+    found = exact.get(normalize_name(name))
+    if found is not None:
+        return found
+    fuzzy_key = strip_decorations(name)
+    if fuzzy_key:
+        return fuzzy.get(fuzzy_key)
+    return None
+
+
 def build_id_maps(source_guild, dest_guild) -> dict:
     """Map source role, channel, and emoji IDs to matching destination objects by name."""
-    dest_roles = {
-        normalize_name(role.name): role.id
-        for role in getattr(dest_guild, "roles", [])
+    dest_roles = [
+        role for role in getattr(dest_guild, "roles", [])
         if not getattr(role, "is_default", lambda: False)()
-    }
+    ]
+    exact_roles, fuzzy_roles = _build_lookup(dest_roles, lambda r: r.name)
     role_map = {}
     for role in getattr(source_guild, "roles", []):
         if getattr(role, "is_default", lambda: False)():
             continue
-        mapped = dest_roles.get(normalize_name(role.name))
-        if mapped:
-            role_map[role.id] = mapped
+        matched = _find_match(role.name, exact_roles, fuzzy_roles)
+        if matched is not None:
+            role_map[role.id] = matched.id
 
-    dest_channels = {
-        normalize_name(channel.name): channel.id
-        for channel in getattr(dest_guild, "channels", [])
-    }
+    dest_channels = list(getattr(dest_guild, "channels", []))
+    exact_channels, fuzzy_channels = _build_lookup(dest_channels, lambda c: c.name)
     channel_map = {}
     for channel in getattr(source_guild, "channels", []):
-        mapped = dest_channels.get(normalize_name(channel.name))
-        if mapped:
-            channel_map[channel.id] = mapped
+        matched = _find_match(channel.name, exact_channels, fuzzy_channels)
+        if matched is not None:
+            channel_map[channel.id] = matched.id
 
     dest_emojis = {
         normalize_name(emoji.name): str(emoji)
@@ -123,18 +153,15 @@ def clone_embed_for_guild(source_embed: discord.Embed, dest_guild_id: int, id_ma
 
 
 def match_text_channels(source_guild, dest_guild) -> list:
-    """Return (source_channel, dest_channel) pairs matching by normalized channel name."""
-    dest_by_name = {}
-    for channel in getattr(dest_guild, "text_channels", []):
-        key = normalize_name(channel.name)
-        if key not in dest_by_name:
-            dest_by_name[key] = channel
-
+    """Return (source_channel, dest_channel) pairs matching by exact or decoration-stripped name."""
+    exact, fuzzy = _build_lookup(getattr(dest_guild, "text_channels", []), lambda c: c.name)
     pairs = []
+    used_dest_ids = set()
     for channel in getattr(source_guild, "text_channels", []):
-        target = dest_by_name.get(normalize_name(channel.name))
-        if target is not None:
+        target = _find_match(channel.name, exact, fuzzy)
+        if target is not None and target.id not in used_dest_ids:
             pairs.append((channel, target))
+            used_dest_ids.add(target.id)
     return pairs
 
 
@@ -186,6 +213,29 @@ def build_updated_banner_embeds(embeds: list, attachment_filename: str, guild_id
             cloned.set_image(url=f"attachment://{attachment_filename}")
         updated.append(cloned)
     return updated
+
+
+async def _channel_has_component(channel, prefix: str) -> bool:
+    try:
+        async for msg in channel.history(limit=25):
+            if not msg.author.bot or not msg.components:
+                continue
+            for cid in _extract_component_custom_ids(msg):
+                if cid == prefix or cid.startswith(prefix):
+                    return True
+    except discord.HTTPException:
+        return False
+    return False
+
+
+async def _channel_has_bot_embeds(channel) -> bool:
+    try:
+        async for msg in channel.history(limit=25):
+            if msg.author.bot and msg.embeds and not msg.components:
+                return True
+    except discord.HTTPException:
+        return False
+    return False
 
 
 def setup(bot):
@@ -682,6 +732,300 @@ def setup(bot):
             ),
             color=0x2ECC71,
         )
+        await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @group.command(
+        name="todo",
+        description="Migra emojis, embeds (normas, FAQ, etc.) y todos los paneles interactivos de una vez",
+    )
+    @app_commands.describe(
+        servidor_origen_id="ID del servidor antiguo (origen)",
+        evitar_duplicados="Si es True (por defecto), omite canales/paneles que ya fueron publicados aquí",
+    )
+    async def migrar_todo(
+        interaction: discord.Interaction,
+        servidor_origen_id: str,
+        evitar_duplicados: bool = True,
+    ):
+        try:
+            source_guild = _validate_source_guild(interaction, servidor_origen_id)
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
+            return
+
+        dest_guild = interaction.guild
+        await interaction.response.defer(ephemeral=True)
+
+        # 1. Emojis
+        existing_names = {normalize_name(e.name) for e in dest_guild.emojis}
+        static_count = sum(1 for e in dest_guild.emojis if not e.animated)
+        animated_count = sum(1 for e in dest_guild.emojis if e.animated)
+        limit = getattr(dest_guild, "emoji_limit", 50)
+        emojis_copied = 0
+        emojis_skipped = 0
+        for emoji in source_guild.emojis:
+            if normalize_name(emoji.name) in existing_names:
+                emojis_skipped += 1
+                continue
+            if (emoji.animated and animated_count >= limit) or (not emoji.animated and static_count >= limit):
+                continue
+            try:
+                image_bytes = await emoji.read()
+                await dest_guild.create_custom_emoji(
+                    name=emoji.name,
+                    image=image_bytes,
+                    reason=f"Migrado desde {source_guild.name} por {interaction.user}",
+                )
+                existing_names.add(normalize_name(emoji.name))
+                if emoji.animated:
+                    animated_count += 1
+                else:
+                    static_count += 1
+                emojis_copied += 1
+                await asyncio.sleep(0.35)
+            except discord.HTTPException:
+                pass
+
+        # Rebuild ID maps AFTER copying emojis so new emoji IDs are remapped
+        id_maps = build_id_maps(source_guild, dest_guild)
+        pairs = match_text_channels(source_guild, dest_guild)
+
+        # 2. Static embeds (normas, faq, info, etc.) + detect interactive panels
+        embeds_migrated = 0
+        embeds_channels = []
+        ticket_dest_channel = None
+        verify_dest_channel = None
+        detected_verify_custom_id = None
+
+        for src_ch, dst_ch in pairs:
+            static_to_send = []
+            try:
+                async for msg in src_ch.history(limit=50, oldest_first=True):
+                    if not msg.author.bot:
+                        continue
+                    if msg.components:
+                        cids = _extract_component_custom_ids(msg)
+                        if not ticket_dest_channel and "ticket_category_select" in cids:
+                            ticket_dest_channel = dst_ch
+                        if not verify_dest_channel:
+                            for cid in cids:
+                                if cid.startswith("verify_button_"):
+                                    verify_dest_channel = dst_ch
+                                    detected_verify_custom_id = cid
+                                    break
+                        continue
+                    for src_embed in msg.embeds:
+                        static_to_send.append(clone_embed_for_guild(src_embed, dest_guild.id, id_maps))
+            except discord.Forbidden:
+                continue
+
+            if not static_to_send:
+                continue
+            if evitar_duplicados and await _channel_has_bot_embeds(dst_ch):
+                embeds_channels.append(f"• {dst_ch.mention}: ⏭️ Ya tiene embeds (omitido)")
+                continue
+
+            sent_here = 0
+            try:
+                for cloned in static_to_send:
+                    await dst_ch.send(embed=cloned, allowed_mentions=discord.AllowedMentions.none())
+                    sent_here += 1
+                    await asyncio.sleep(0.35)
+                embeds_migrated += sent_here
+                embeds_channels.append(f"• {dst_ch.mention}: ✅ {sent_here} embed(s)")
+            except discord.HTTPException:
+                embeds_channels.append(f"• {dst_ch.mention}: ❌ Error al enviar")
+
+        # 3. Interactive panels
+        panel_results = []
+        token = current_guild_id.set(dest_guild.id)
+        try:
+            # 3a. Tickets
+            src_ticket_cfg = ticket.get_guild_ticket_settings(source_guild.id)
+            new_cat = id_maps["channels"].get(src_ticket_cfg["ticket_category_id"]) if src_ticket_cfg["ticket_category_id"] else None
+            new_sup = id_maps["roles"].get(src_ticket_cfg["support_role_id"]) if src_ticket_cfg["support_role_id"] else None
+            new_tr = id_maps["channels"].get(src_ticket_cfg["transcript_channel_id"]) if src_ticket_cfg["transcript_channel_id"] else None
+            if new_cat or new_sup or new_tr:
+                ticket.set_guild_ticket_settings(
+                    dest_guild.id,
+                    ticket_category_id=new_cat,
+                    support_role_id=new_sup,
+                    transcript_channel_id=new_tr,
+                )
+
+            if ticket_dest_channel and ticket.ticket_configs:
+                if evitar_duplicados and await _channel_has_component(ticket_dest_channel, "ticket_category_select"):
+                    panel_results.append(f"• **Tickets:** ⏭️ Ya publicado en {ticket_dest_channel.mention}")
+                else:
+                    config_id = "ticket_1" if "ticket_1" in ticket.ticket_configs else next(iter(ticket.ticket_configs))
+                    try:
+                        await ticket_dest_channel.send(
+                            embed=ticket.ticket_configs[config_id].to_embed(),
+                            view=ticket.TicketSelectView(),
+                        )
+                        panel_results.append(f"• **Tickets:** ✅ Publicado en {ticket_dest_channel.mention}")
+                    except Exception as exc:
+                        panel_results.append(f"• **Tickets:** ❌ {exc}")
+            else:
+                panel_results.append("• **Tickets:** ⚠️ Sin canal coincidente")
+
+            # 3b. Verificación
+            ver_custom_id = detected_verify_custom_id
+            if not ver_custom_id:
+                for cid, cfg in verificacion.verification_roles.items():
+                    rid = cfg.get("role_id") if isinstance(cfg, dict) else int(cfg)
+                    if rid in id_maps["roles"]:
+                        ver_custom_id = cid
+                        break
+            if ver_custom_id and ver_custom_id in verificacion.verification_roles:
+                src_vcfg = verificacion.verification_roles[ver_custom_id]
+                src_role_id = src_vcfg.get("role_id") if isinstance(src_vcfg, dict) else int(src_vcfg)
+                use_captcha = src_vcfg.get("use_captcha", True) if isinstance(src_vcfg, dict) else True
+                dest_role_id = id_maps["roles"].get(int(src_role_id))
+                if not verify_dest_channel and isinstance(src_vcfg, dict) and src_vcfg.get("channel_id"):
+                    mapped_ch_id = id_maps["channels"].get(int(src_vcfg["channel_id"]))
+                    if mapped_ch_id:
+                        verify_dest_channel = dest_guild.get_channel(mapped_ch_id)
+
+                if dest_role_id and verify_dest_channel:
+                    if evitar_duplicados and await _channel_has_component(verify_dest_channel, "verify_button_"):
+                        panel_results.append(f"• **Verificación:** ⏭️ Ya publicado en {verify_dest_channel.mention}")
+                    else:
+                        src_ver_id = ver_custom_id.replace("verify_button_", "", 1)
+                        dest_ver_id = f"verification_{dest_guild.id}"
+                        dest_custom_id = f"verify_button_{dest_ver_id}"
+                        template = (
+                            verificacion.verification_embeds.get(src_ver_id)
+                            or next(iter(verificacion.verification_embeds.values()), None)
+                        )
+                        if template:
+                            verificacion.verification_embeds[dest_ver_id] = dict(template)
+                            verificacion.save_verification_embeds()
+                        btn_emoji = verificacion.get_verification_button_emoji(src_ver_id)
+                        verificacion.verification_buttons[dest_ver_id] = {"emoji": btn_emoji}
+                        verificacion.save_verification_buttons()
+                        verificacion.verification_roles[dest_custom_id] = {
+                            "role_id": int(dest_role_id),
+                            "use_captcha": bool(use_captcha),
+                            "channel_id": verify_dest_channel.id,
+                        }
+                        verificacion.save_verification_roles()
+                        v_builder = verificacion.EmbedBuilder().from_dict(verificacion.verification_embeds.get(dest_ver_id, {}))
+                        v_view = verificacion.VerificationView(int(dest_role_id), dest_custom_id, bool(use_captcha), btn_emoji)
+                        bot.add_view(v_view)
+                        try:
+                            sent = await verify_dest_channel.send(embed=v_builder.to_embed(), view=v_view)
+                            verificacion.verification_roles[dest_custom_id]["message_id"] = sent.id
+                            verificacion.save_verification_roles()
+                            panel_results.append(
+                                f"• **Verificación:** ✅ Publicado en {verify_dest_channel.mention} (<@&{dest_role_id}>)"
+                            )
+                        except Exception as exc:
+                            panel_results.append(f"• **Verificación:** ❌ {exc}")
+                else:
+                    src_role_obj = source_guild.get_role(int(src_role_id))
+                    missing = []
+                    if not dest_role_id:
+                        missing.append(f"rol `{src_role_obj.name if src_role_obj else src_role_id}`")
+                    if not verify_dest_channel:
+                        missing.append("canal de verificación")
+                    panel_results.append(f"• **Verificación:** ⚠️ Faltó emparejar {', '.join(missing)}")
+            else:
+                panel_results.append("• **Verificación:** ⚠️ Sin configuración origen")
+
+            # 3c. Sugerencias
+            sug_service = getattr(bot, "suggestions", None)
+            src_sug = sug_service.config.get(str(source_guild.id)) if sug_service else None
+            if sug_service and src_sug and src_sug.get("enabled"):
+                pub_ch = id_maps["channels"].get(src_sug.get("public_channel_id"))
+                stf_ch = id_maps["channels"].get(src_sug.get("staff_channel_id"))
+                rev_role = id_maps["roles"].get(src_sug.get("review_role_id"))
+                cmd_role = id_maps["roles"].get(src_sug.get("command_role_id")) if src_sug.get("command_role_id") else None
+                if pub_ch and stf_ch and rev_role:
+                    new_sug = {
+                        "enabled": True,
+                        "public_channel_id": pub_ch,
+                        "staff_channel_id": stf_ch,
+                        "review_role_id": rev_role,
+                    }
+                    if cmd_role:
+                        new_sug["command_role_id"] = cmd_role
+                    try:
+                        async with sug_service.lock:
+                            sug_service.config[str(dest_guild.id)] = new_sug
+                            write_json(suggestions.CONFIG_FILE, sug_service.config)
+                            await sug_service.move_panel(dest_guild.id)
+                        panel_results.append(f"• **Sugerencias:** ✅ Publicado en <#{pub_ch}>")
+                    except Exception as exc:
+                        panel_results.append(f"• **Sugerencias:** ❌ {exc}")
+                else:
+                    panel_results.append("• **Sugerencias:** ⚠️ Faltó coincidencia de canal público/staff o rol revisión")
+            else:
+                panel_results.append("• **Sugerencias:** ℹ️ Inactivo en origen")
+
+            # 3d. Whitelist
+            wl_service = getattr(bot, "whitelist", None)
+            src_wl = wl_service.config.get(str(source_guild.id)) if wl_service else None
+            if wl_service and src_wl and src_wl.get("enabled"):
+                wl_ch = id_maps["channels"].get(src_wl.get("channel_id"))
+                if wl_ch:
+                    try:
+                        async with wl_service.lock:
+                            wl_service.config[str(dest_guild.id)] = {
+                                "enabled": True,
+                                "channel_id": wl_ch,
+                                "page": 0,
+                            }
+                            write_json(whitelist.CONFIG_FILE, wl_service.config)
+                            await wl_service.sync(dest_guild.id)
+                        panel_results.append(f"• **Whitelist:** ✅ Publicado en <#{wl_ch}>")
+                    except Exception as exc:
+                        panel_results.append(f"• **Whitelist:** ❌ {exc}")
+                else:
+                    panel_results.append("• **Whitelist:** ⚠️ Sin canal coincidente")
+            else:
+                panel_results.append("• **Whitelist:** ℹ️ Inactivo en origen")
+
+            # 3e. Creadores
+            cr_service = getattr(bot, "creators", None)
+            src_cr = cr_service.config.get(str(source_guild.id)) if cr_service else None
+            if cr_service and src_cr and src_cr.get("enabled"):
+                cr_ch = id_maps["channels"].get(src_cr.get("channel_id"))
+                cr_roles = [id_maps["roles"][rid] for rid in src_cr.get("role_ids", []) if rid in id_maps["roles"]]
+                if cr_ch and cr_roles:
+                    try:
+                        async with cr_service.lock:
+                            cr_service.config[str(dest_guild.id)] = {
+                                "enabled": True,
+                                "channel_id": cr_ch,
+                                "role_ids": cr_roles,
+                                "cooldown": src_cr.get("cooldown", 300),
+                            }
+                            write_json(creators.CONFIG_FILE, cr_service.config)
+                            await cr_service.ensure_panel(dest_guild.id)
+                        panel_results.append(f"• **Creadores:** ✅ Publicado en <#{cr_ch}>")
+                    except Exception as exc:
+                        panel_results.append(f"• **Creadores:** ❌ {exc}")
+                else:
+                    panel_results.append("• **Creadores:** ⚠️ Sin canal o roles coincidentes")
+            else:
+                panel_results.append("• **Creadores:** ℹ️ Inactivo en origen")
+        finally:
+            current_guild_id.reset(token)
+
+        embeds_block = "\n".join(embeds_channels[:12]) if embeds_channels else "Sin embeds estáticos nuevos."
+        embed = StudioEmbed(
+            guild_id=dest_guild.id,
+            title=f"{SERVER_EMOJIS['check']} Migración Completa",
+            description=(
+                f"Origen: **{source_guild.name}** → Destino: **{dest_guild.name}**\n"
+                f"**Emojis:** {emojis_copied} copiados · {emojis_skipped} ya existían\n"
+                f"**Canales coincidentes:** {len(pairs)} · **Roles mapeados:** {len(id_maps['roles'])}"
+            ),
+            color=0x2ECC71,
+        )
+        embed.add_field(name="Paneles Interactivos", value="\n".join(panel_results), inline=False)
+        embed.add_field(name=f"Embeds Estáticos ({embeds_migrated} enviados)", value=embeds_block, inline=False)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @bot.tree.command(

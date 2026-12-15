@@ -128,11 +128,24 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(data["image"]["url"], "https://example.com/banner.png")
 
     def test_match_text_channels(self):
-        src = SimpleNamespace(text_channels=[_fake_channel(1, "reglas"), _fake_channel(2, "solo-origen")])
-        dst = SimpleNamespace(text_channels=[_fake_channel(10, "REGLAS"), _fake_channel(20, "solo-destino")])
+        src = SimpleNamespace(
+            text_channels=[
+                _fake_channel(1, "reglas"),
+                _fake_channel(2, "solo-origen"),
+                _fake_channel(3, "✅・verifícate"),
+                _fake_channel(4, "📜┃normas"),
+            ]
+        )
+        dst = SimpleNamespace(
+            text_channels=[
+                _fake_channel(10, "REGLAS"),
+                _fake_channel(20, "solo-destino"),
+                _fake_channel(30, "🔐┃verificate"),
+                _fake_channel(40, "📜-normas"),
+            ]
+        )
         pairs = migration.match_text_channels(src, dst)
-        self.assertEqual(len(pairs), 1)
-        self.assertEqual((pairs[0][0].id, pairs[0][1].id), (1, 10))
+        self.assertEqual([(a.id, b.id) for a, b in pairs], [(1, 10), (3, 30), (4, 40)])
 
     def test_per_guild_ticket_settings_fallback_and_override(self):
         with patch.dict(ticket.ticket_guild_settings, {}, clear=True), \
@@ -196,7 +209,7 @@ class MigrationTests(unittest.TestCase):
         self.assertIsNotNone(cmd)
         self.assertEqual(
             {c.name for c in cmd.commands},
-            {"emojis", "embeds", "ajustes_tickets", "paneles"},
+            {"emojis", "embeds", "ajustes_tickets", "paneles", "todo"},
         )
         banner_cmd = tree.get_command("actualizar_banner")
         self.assertIsNotNone(banner_cmd)
