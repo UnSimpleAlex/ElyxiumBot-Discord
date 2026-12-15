@@ -12,6 +12,7 @@ import verificacion
 import suggestions
 import creators
 import minecraft_info
+import migration
 import whitelist
 from common import configure_console, current_guild_id, ensure_data_dir, StudioEmbed, update_panel_banners, update_verification_emojis, update_verification_color, update_ticket_option_emojis, update_faq_banner, update_faq_profile
 from storage import storage
@@ -83,6 +84,7 @@ class Bot(commands.Bot):
         self._setup_system("Minecraft", lambda: minecraft_info.setup(self))
         self._setup_system("whitelist", lambda: whitelist.setup(self))
         self._setup_system("perfil del bot", lambda: bot_profile.setup(self))
+        self._setup_system("migración", lambda: migration.setup(self))
 
         synced = await self.tree.sync()
         print(f"✅ {len(synced)} comandos slash globales sincronizados")
@@ -213,9 +215,13 @@ async def help_slash(interaction: discord.Interaction):
     embed.add_field(name="Whitelist", value="`/whitelist configurar` - Panel de registro\n"
                     "`/whitelist agregar`, `/whitelist editar`, `/whitelist eliminar` - Gestionar nicknames\n"
                     "`/whitelist exportar`, `/whitelist exportar_minusculas` - Descargar la lista", inline=False)
-    embed.add_field(name="Perfil del Bot (por servidor)", value="`/perfil_bot configurar` - Cambia nombre, logo, banner y descripción en este servidor\n"
+    embed.add_field(name="Perfil del Bot (por servidor)", value="`/perfil_bot configurar` - Cambia nombre, logo, banner, descripción y footer en este servidor\n"
                     "`/perfil_bot ver` - Ver perfil configurado en este servidor\n"
                     "`/perfil_bot restablecer` - Restablecer perfil a valores globales", inline=False)
+    embed.add_field(name="Migración entre Servidores", value="`/migrar emojis <id_servidor_origen>` - Copia emojis personalizados al servidor actual\n"
+                    "`/migrar embeds <id_servidor_origen>` - Migra embeds remapeando roles, canales, emojis y marca\n"
+                    "`/migrar ajustes_tickets <id_servidor_origen>` - Mapea categoría y rol de soporte por nombre\n"
+                    "`/ticket servidor` - Configurar categoría/rol de tickets para este servidor", inline=False)
     embed.set_footer(text="Elyxium Studio - Sistema Completo con Captcha")
     embed.timestamp = discord.utils.utcnow()
 

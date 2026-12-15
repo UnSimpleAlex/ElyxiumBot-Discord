@@ -23,12 +23,52 @@ TRANSCRIPT_CHANNEL_ID = int(os.getenv('TRANSCRIPT_CHANNEL_ID', '0'))
 TICKET_CONFIGS_FILE = "data/ticket_configs.json"
 ACTIVE_TICKETS_FILE = "data/active_tickets.json"
 TICKET_OPTIONS_FILE = "data/ticket_options.json"
+TICKET_GUILD_SETTINGS_FILE = "data/ticket_guild_settings.json"
 
 ensure_data_dir()
 
 # Sistema de almacenamiento de configuraciones de tickets
 ticket_configs = {}
 active_tickets = {}
+ticket_guild_settings = {}
+
+
+def get_guild_ticket_settings(guild_id: Optional[int]) -> dict:
+    """Return per-guild ticket category/support/transcript IDs with env var fallback."""
+    if not ticket_guild_settings:
+        loaded = read_json(TICKET_GUILD_SETTINGS_FILE, {})
+        if isinstance(loaded, dict):
+            ticket_guild_settings.update(loaded)
+    entry = ticket_guild_settings.get(str(guild_id), {}) if guild_id is not None else {}
+    return {
+        "support_role_id": int(entry.get("support_role_id") or SUPPORT_ROLE_ID or 0),
+        "ticket_category_id": int(entry.get("ticket_category_id") or TICKET_CATEGORY_ID or 0),
+        "transcript_channel_id": int(entry.get("transcript_channel_id") or TRANSCRIPT_CHANNEL_ID or 0),
+    }
+
+
+def set_guild_ticket_settings(
+    guild_id: int,
+    *,
+    support_role_id: Optional[int] = None,
+    ticket_category_id: Optional[int] = None,
+    transcript_channel_id: Optional[int] = None,
+) -> dict:
+    if not ticket_guild_settings:
+        loaded = read_json(TICKET_GUILD_SETTINGS_FILE, {})
+        if isinstance(loaded, dict):
+            ticket_guild_settings.update(loaded)
+    key = str(guild_id)
+    entry = dict(ticket_guild_settings.get(key, {}))
+    if support_role_id is not None:
+        entry["support_role_id"] = int(support_role_id)
+    if ticket_category_id is not None:
+        entry["ticket_category_id"] = int(ticket_category_id)
+    if transcript_channel_id is not None:
+        entry["transcript_channel_id"] = int(transcript_channel_id)
+    ticket_guild_settings[key] = entry
+    write_json(TICKET_GUILD_SETTINGS_FILE, ticket_guild_settings)
+    return get_guild_ticket_settings(guild_id)
 ticket_options = {
     "soporte": {
         "label": "Soporte Técnico",
@@ -358,11 +398,12 @@ class TicketCategorySelect(discord.ui.Select):
         guild = interaction.guild
         user = interaction.user
         
+        guild_cfg = get_guild_ticket_settings(guild.id)
         ticket_category = None
-        if TICKET_CATEGORY_ID != 0:
-            ticket_category = guild.get_channel(TICKET_CATEGORY_ID)
+        if guild_cfg["ticket_category_id"] != 0:
+            ticket_category = guild.get_channel(guild_cfg["ticket_category_id"])
         
-        support_role = guild.get_role(SUPPORT_ROLE_ID) if SUPPORT_ROLE_ID != 0 else None
+        support_role = guild.get_role(guild_cfg["support_role_id"]) if guild_cfg["support_role_id"] != 0 else None
         if support_role and support_role.is_default():
             await interaction.followup.send('El rol de soporte no puede ser @everyone. Contacta al administrador.', ephemeral=True)
             return False
@@ -440,7 +481,8 @@ class TicketControlView(ResponsiveView):
 
     @discord.ui.button(label="Cerrar Ticket", style=discord.ButtonStyle.danger, emoji=SERVER_EMOJIS['ban'])
     async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
-        support_role = interaction.guild.get_role(SUPPORT_ROLE_ID) if SUPPORT_ROLE_ID != 0 else None
+        guild_cfg = get_guild_ticket_settings(interaction.guild.id if interaction.guild else None)
+        support_role = interaction.guild.get_role(guild_cfg["support_role_id"]) if (interaction.guild and guild_cfg["support_role_id"] != 0) else None
         if not (interaction.user.guild_permissions.administrator or 
                 (support_role and support_role in interaction.user.roles) or
                 (self.channel_id in active_tickets and active_tickets[self.channel_id]['user_id'] == interaction.user.id)):
@@ -452,7 +494,8 @@ class TicketControlView(ResponsiveView):
 
     @discord.ui.button(label="Transcript", style=discord.ButtonStyle.secondary, emoji=SERVER_EMOJIS['document'])
     async def generate_transcript(self, interaction: discord.Interaction, button: discord.ui.Button):
-        support_role = interaction.guild.get_role(SUPPORT_ROLE_ID) if SUPPORT_ROLE_ID != 0 else None
+        guild_cfg = get_guild_ticket_settings(interaction.guild.id if interaction.guild else None)
+        support_role = interaction.guild.get_role(guild_cfg["support_role_id"]) if (interaction.guild and guild_cfg["support_role_id"] != 0) else None
         if not (interaction.user.guild_permissions.administrator or (support_role and support_role in interaction.user.roles)):
             await interaction.response.send_message("❌ Solo el staff puede generar transcripts.", ephemeral=True)
             return
@@ -489,7 +532,8 @@ class ConfirmCloseView(ResponsiveView):
     @discord.ui.button(label="Confirmar", style=discord.ButtonStyle.success, emoji=SERVER_EMOJIS['check'])
     async def confirm_close(self, interaction: discord.Interaction, button: discord.ui.Button):
         info = active_tickets.get(self.channel_id)
-        support = interaction.guild.get_role(SUPPORT_ROLE_ID) if interaction.guild else None
+        guild_cfg = get_guild_ticket_settings(interaction.guild.id if interaction.guild else None)
+        support = interaction.guild.get_role(guild_cfg["support_role_id"]) if (interaction.guild and guild_cfg["support_role_id"] != 0) else None
         if not info or interaction.channel_id != self.channel_id or not (
             interaction.user.guild_permissions.administrator
             or (support and support in interaction.user.roles)
@@ -847,6 +891,48 @@ def setup_ticket_commands(bot):
         await interaction.followup.send(
             f"✅ {field_name.title()} actualizado para `{option_key}`:\n{new_text}",
             ephemeral=True
+        )
+
+    @ticket_group.command(name="servidor", description="Configura categoría, rol de soporte y transcripts de tickets para este servidor")
+    @app_commands.describe(
+        categoria="Categoría donde se crearán los canales de tickets en este servidor",
+        rol_soporte="Rol de staff/soporte con acceso a los tickets en este servidor",
+        canal_transcripts="Canal opcional para transcripts en este servidor",
+    )
+    @is_admin()
+    async def ticket_servidor(
+        interaction: discord.Interaction,
+        categoria: Optional[discord.CategoryChannel] = None,
+        rol_soporte: Optional[discord.Role] = None,
+        canal_transcripts: Optional[discord.TextChannel] = None,
+    ):
+        if categoria is None and rol_soporte is None and canal_transcripts is None:
+            current = get_guild_ticket_settings(interaction.guild_id)
+            cat_text = f"<#{current['ticket_category_id']}>" if current["ticket_category_id"] else "Sin configurar"
+            role_text = f"<@&{current['support_role_id']}>" if current["support_role_id"] else "Sin configurar"
+            tr_text = f"<#{current['transcript_channel_id']}>" if current["transcript_channel_id"] else "Sin configurar"
+            await interaction.response.send_message(
+                f"🎫 **Configuración de tickets en este servidor:**\n• Categoría: {cat_text}\n• Rol soporte: {role_text}\n• Transcripts: {tr_text}",
+                ephemeral=True,
+            )
+            return
+
+        if rol_soporte is not None and rol_soporte.is_default():
+            await interaction.response.send_message("❌ El rol de soporte no puede ser @everyone.", ephemeral=True)
+            return
+
+        updated = set_guild_ticket_settings(
+            interaction.guild_id,
+            ticket_category_id=categoria.id if categoria else None,
+            support_role_id=rol_soporte.id if rol_soporte else None,
+            transcript_channel_id=canal_transcripts.id if canal_transcripts else None,
+        )
+        cat_text = f"<#{updated['ticket_category_id']}>" if updated["ticket_category_id"] else "Sin configurar"
+        role_text = f"<@&{updated['support_role_id']}>" if updated["support_role_id"] else "Sin configurar"
+        tr_text = f"<#{updated['transcript_channel_id']}>" if updated["transcript_channel_id"] else "Sin configurar"
+        await interaction.response.send_message(
+            f"✅ Configuración de tickets guardada para **{interaction.guild.name}**:\n• Categoría: {cat_text}\n• Rol soporte: {role_text}\n• Transcripts: {tr_text}",
+            ephemeral=True,
         )
 
     @bot.tree.command(name="ticket_config", description="Configura un nuevo sistema de tickets personalizado")
