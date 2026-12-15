@@ -201,6 +201,17 @@ class MigrationTests(unittest.TestCase):
         banner_cmd = tree.get_command("actualizar_banner")
         self.assertIsNotNone(banner_cmd)
 
+        for top_cmd in tree.get_commands():
+            self.assertLessEqual(len(top_cmd.description), 100)
+            if isinstance(top_cmd, discord.app_commands.Group):
+                for sub in top_cmd.commands:
+                    self.assertLessEqual(len(sub.description), 100)
+                    for param in sub.parameters:
+                        self.assertLessEqual(len(param.description), 100)
+            else:
+                for param in top_cmd.parameters:
+                    self.assertLessEqual(len(param.description), 100)
+
 
 if __name__ == "__main__":
     unittest.main()

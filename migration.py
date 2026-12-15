@@ -466,7 +466,7 @@ def setup(bot):
 
     @group.command(
         name="paneles",
-        description="Migra automáticamente los paneles interactivos (tickets, verificación, sugerencias, whitelist y creadores)",
+        description="Migra paneles interactivos (tickets, verificación, sugerencias, whitelist y creadores)",
     )
     @app_commands.describe(servidor_origen_id="ID del servidor antiguo (origen)")
     async def migrar_paneles(interaction: discord.Interaction, servidor_origen_id: str):
