@@ -122,6 +122,8 @@ class WhitelistService:
             if previous:
                 previous.stop()
             self.views[guild_id] = view
+            if hasattr(self.bot, 'add_view'):
+                self.bot.add_view(view, message_id=message.id)
             config.update(message_id=message.id, panel_channel_id=channel.id, page=page)
             write_json(CONFIG_FILE, self.config)
             if old_id and old_channel_id != channel.id:

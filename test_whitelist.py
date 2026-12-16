@@ -153,6 +153,21 @@ class WhitelistTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await bot.close()
 
+    async def test_sync_keeps_buttons_registered_in_view_store_after_edit(self):
+        bot = commands.Bot(command_prefix='!', intents=discord.Intents.none())
+        try:
+            self.service.bot = bot
+            bot.get_channel = lambda cid: self.channel
+            self.service.restore()
+            self.assertIn(200, bot._connection._view_store._views)
+            await self.service.sync(10)
+            registered = bot._connection._view_store._views.get(200, {})
+            self.assertIn((2, 'whitelist:register'), registered)
+            self.assertIn((2, 'whitelist:previous'), registered)
+            self.assertIn((2, 'whitelist:next'), registered)
+        finally:
+            await bot.close()
+
 
 if __name__ == '__main__':
     unittest.main()
